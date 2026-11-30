@@ -5,17 +5,38 @@ Ngày thực hiện: 30/11/2026 (ICT). Có trợ lý hỗ trợ thực thi, dự
 ## 0. Kết quả và trạng thái
 **Val 92.95% (3597/3870), macro-F1 90.45%, 950,315 tham số.** 31 lượt chính, 100% có dự đoán trước, MAE **2.062 điểm phần trăm**. Mọi lượt đối chứng chỉ đổi một khóa; `final` chạy lại nguyên cấu hình tham chiếu. Đã nhận `test_images.npz` chính thức từ coach; sinh `submission/predictions.csv` bằng model đã chốt. Test không có nhãn nên **chưa biết accuracy test hay điểm cộng**. Không suy điểm test từ val.
 
+Tái lập bitwise chỉ được kiểm trong cùng môi trường (Python 3.10, PyTorch 2.14.1+cpu, CPU 2 luồng). Chưa kiểm ở phiên bản PyTorch khác, kết quả có thể lệch nhẹ. Đây là kiểm tra tại máy, chưa phải `grade.py --reproduce` của coach.
+
 ## 1. Vì sao A học kém?
 A đạt train 52,83% / val 45,45%; cả hai loss còn giảm, tỷ lệ gradient đầu/cuối là 0,853: biểu hiện underfit. Loss bước 0 **3,7624 ≈ ln(43) = 3,7612** chỉ xác nhận thang logits/loss ban đầu hợp lý, không chứng minh nhãn đúng hay toàn pipeline đúng. Với batch 16 ảnh, A còn loss **1,8490** sau 200 bước; bật chuẩn hóa giúp loss xuống **0,0182**. Khả năng ghi nhớ batch nhỏ loại trừ giả thuyết vòng backprop/cập nhật hoàn toàn không hoạt động; A học chậm ở thang đo ban đầu. HOG mean 0,019–0,318/std 0,047–0,205; màu mean 0,267–0,390/std 0,186–0,275. B chỉ đổi chuẩn hóa, val lên **88,79%**: bằng chứng thang đo ảnh hưởng lớn. Mean/std chỉ từ train; các phép kiểm nhỏ không đo tổng quát hóa và không loại trừ mọi lỗi dữ liệu.
 
 ## 2. Thí nghiệm và ba hình trình chiếu
 B→C thêm momentum: 88,79→91,45%. E Adam cùng lr 0,01 chỉ 85,06%; E-lr với lr 0,001 lên 91,24%: optimizer cần lr phù hợp. H→I dropout: 91,73→92,38%; J decay không giúp thêm. K cosine trên I giảm xuống 92,12%; L-noise 92,48%, L-smooth 92,74%. Bất ngờ lớn nhất: X-AdamW được dự đoán 91% nhưng chỉ 52,97%, train 62,6% và gradient tối đa 143,78 vẫn hữu hạn. Đọc chi tiết đường loss/accuracy cho thấy tối ưu không ổn định; dropout không bảo đảm ổn định với lr quá lớn. Giữ nguyên dự đoán sai và kiểm tra giảm riêng lr ở X-lr. M-Sigmoid sâu 4,65%, gradient đầu/cuối 6,04e-5; cùng kiến trúc ReLU 82,14%, Tanh 87,24%; sigmoid một lớp 91,81%: vấn đề là tương tác độ sâu–activation. Sigmoid sâu luôn đoán lớp 38, không phải lớp đông nhất.
 
-Ba hình từ chính lượt chạy, mỗi hình nói khoảng 1 phút:
+### 2b. Ba hình trình chiếu
 
-1. **A — underfit**, `starter.ipynb`, output ô `rA = experiment(...)` (ô thứ 6): train/val đều thấp, loss còn giảm → học chưa đủ trong ngân sách; kiểm chuẩn hóa/momentum/lr.
-2. **E — overfit và lr chưa phù hợp**, `starter.ipynb`, output ô `rE = experiment(...)` (ô thứ 16): train 98,9%, val 85,1%, val loss tăng mạnh → quá tự tin trên lỗi; E-lr giảm riêng lr cho thấy cải thiện.
-3. **D-large — gradient nổ**, `starter.ipynb`, output ô `rDlarge = experiment(...)` (ô thứ 14): gradient lên 4,68e18 rồi loss không hữu hạn → giảm lr. Val 2,33% ở dòng này là fallback trước khi hoàn thành epoch đầu, không phải accuracy của model tốt. **M-Sigmoid** trong notebook là hình bổ sung về gradient biến mất.
+**Hình 1 — A, underfit:** train 52,83% / val 45,45%, loss còn giảm → chưa học đủ trong ngân sách → bật chuẩn hóa ở B để kiểm tra thang đo đầu vào.
+
+![A: train và validation accuracy thấp, hai loss còn giảm](docs/report-figures/A-curves.png)
+
+**Hình 2 — E, overfit / lr chưa phù hợp:** train 98,90% / val 85,06%, val loss tăng mạnh → khoảng cách tổng quát hóa và dấu hiệu quá tự tin trên lỗi → giảm riêng lr từ 0,01 xuống 0,001 ở E-lr, val lên 91,24%.
+
+![E: train accuracy cao hơn validation, validation loss tăng mạnh](docs/report-figures/E-curves.png)
+
+**Hình 3 — D-large, gradient nổ:** gradient đạt khoảng 4,68e18 rồi loss không hữu hạn → lr 0,5 quá lớn với momentum 0,9 → giảm lr trước khi thử tiếp.
+
+![D-large: gradient tăng nhiều bậc độ lớn trước khi phân kỳ](docs/report-figures/D-large-gradients.png)
+
+Val 2,33% trên hình D-large là giá trị fallback khi chưa hoàn thành epoch đầu, không phải accuracy đo được của một checkpoint hữu hạn.
+
+<details>
+<summary>Hình bổ sung — M-Sigmoid, gradient biến mất</summary>
+
+**Thấy gì → vì sao → đổi gì:** tỷ lệ gradient đầu/cuối 6,04e-5, val 4,65% → gradient co mạnh qua mạng sigmoid sâu → đối chiếu activation ReLU/Tanh cùng độ sâu và sigmoid một lớp.
+
+![M-Sigmoid: gradient lớp đầu rất nhỏ so với lớp cuối](docs/report-figures/M-Sigmoid-gradients.png)
+
+</details>
 
 ## 3. Cấu hình cuối và lý do
 Chọn **H-smooth** theo accuracy val cao nhất trong lượt không phân kỳ, chạy lại thành `final` với offset 0. Chuỗi đối chứng: **A → B → C → G → H → I → L-smooth → H-smooth → final**. Không tự chọn checkpoint tốt nhất giữa epoch; labkit lưu epoch cuối. Hidden **[512]**, activation **relu**, optimizer **sgd**, lr **0.01**, momentum **0.9**, nesterov **False**, batch **128**, epochs **80**, dropout **0.3**, decay **0.0**, normalize **True**, scheduler **None**, noise **0.0**, smoothing **0.1**. Chuẩn hóa được A–B hỗ trợ; regularization, dung lượng, optimizer/lr và kỹ thuật bổ sung được đánh giá theo các đối chứng trong bảng, không mặc định từng thành phần đều có lợi độc lập. `momentum` chỉ được SGD/RMSProp dùng, Adam/AdamW bỏ qua khóa này.
@@ -25,12 +46,14 @@ Label smoothing dùng **q = (1 − ε)·onehot(y) + ε/43**, ε = 0,1: lớp đ�
 Ba lượt tốt nhất (không tính replay final): H-smooth 92.95%, L-smooth 92.74%, L-combine 92.64%. Ba lượt tệ nhất: D-large 2.33%, M-Sigmoid 4.65%, A 45.45%. Lớp yếu: 40 Roundabout mandatory (F1=0.0%, recall=0.0%); 19 Dangerous curve left (F1=46.5%, recall=33.3%). STOP recall **98.89%**. Cặp nhầm nhiều nhất: **Dangerous curve left → Slippery road (20 ảnh)**. Những con số này mô tả lỗi; chưa đủ tách nguyên nhân ít dữ liệu, HOG hay chất lượng ảnh.
 
 ## 4. Điều chưa chắc và tái lập
-Ba seed của **C** dao động **90.70–91.65%**, std **0.411 điểm**; không phải ước lượng cho cấu hình cuối. Val dùng nhiều lần để chọn tham số nên có nguy cơ quá thích nghi; nhiều chênh lệch nhỏ chưa đủ kết luận. `train_acc` trong log chỉ đo trên 3000 ảnh cố định. Train loss có dropout/noise/smoothing còn val loss không có, nên không diễn giải khoảng cách loss như hai phép đo hoàn toàn giống nhau.
+Ba seed của **C** dao động **90.70–91.65%**, std **0.411 điểm phần trăm**; chưa đo nhiễu seed của cấu hình cuối. L-noise 92,48%, L-combine 92,64%, L-smooth 92,74% và H-smooth 92,95% chênh nhau khoảng **0,10–0,47 điểm phần trăm**, cùng bậc với std đo trên C. Đây chỉ là mốc tham khảo, chưa phải vùng nhiễu đã xác lập cho các cấu hình này; chưa đủ kết luận kỹ thuật nào tốt hơn một cách ổn định.
 
-Tái huấn luyện tiến trình riêng: **True — mọi trọng số khớp bitwise**, sai khác tối đa **0.0**, thống kê chuẩn hóa và fingerprint khớp. Tái lập trên Python 3.10, PyTorch 2.14.1+cpu, CPU 2 luồng, cùng seed và offset 0; fingerprint khởi tạo `14dad2ec766dffd2`. Đây là kiểm tra tại máy, chưa phải coach `grade.py --reproduce`. Không sửa `labkit`, split hay dữ liệu; checkpoint nạp lại cho cùng toàn bộ nhãn val.
+H-smooth được chọn vì có val cao nhất trong **31 lượt chính** (bao gồm lượt `final` chạy lại). Việc chọn nhiều lần trên cùng val có nguy cơ quá thích nghi, nên val của bản được chọn **có thể cao hơn test**; đây là suy đoán về sai lệch lựa chọn, không phải kết quả đo trên test. `train_acc` trong log chỉ đo trên 3000 ảnh cố định. Train loss có dropout/noise/smoothing còn val loss không có, nên không diễn giải khoảng cách loss như hai phép đo hoàn toàn giống nhau.
+
+Kiểm tra tái huấn luyện trong tiến trình riêng cho trọng số khớp bitwise, sai khác tối đa **0.0**; thống kê chuẩn hóa và fingerprint khớp, với seed và offset 0 giữ nguyên; fingerprint khởi tạo `14dad2ec766dffd2`. Tái lập bitwise chỉ được kiểm trong cùng môi trường (Python 3.10, PyTorch 2.14.1+cpu, CPU 2 luồng). Chưa kiểm ở phiên bản PyTorch khác, kết quả có thể lệch nhẹ. Đây là kiểm tra tại máy, chưa phải `grade.py --reproduce` của coach. Không sửa `labkit`, split hay dữ liệu; checkpoint nạp lại cho cùng toàn bộ nhãn val.
 
 ## 5. Nếu có thêm 30 phút
-Ưu tiên phân tích các cặp nhầm ở lớp hiếm, chọn **một** thay đổi còn hợp lệ (ví dụ mức smoothing hoặc số epoch) rồi ghi dự đoán trước. Kỳ vọng lợi ích nhỏ, không chắc vượt nhiễu seed. Test chính thức chỉ dùng suy luận bằng model đã chốt trong ô cuối notebook; không chọn lại tham số theo test. Học viên tự luyện phần bảo vệ trong notebook.
+**Một thí nghiệm dự kiến, chưa chạy:** tham chiếu **H-smooth**, chỉ đổi khóa `label_smoothing` từ **0,1 → 0,2**; giữ nguyên mọi khóa khác, seed và offset 0. **Dự đoán val: 92,9% ± 0,4 điểm phần trăm**, là dự đoán cho kế hoạch, không phải số đã đo hay khoảng tin cậy. Mốc dự đoán dựa trên H-smooth 92,95%; biên chỉ tham khảo std 0,411 điểm đã đo trên C. Smoothing mạnh hơn có thể giảm quá tự tin nhưng cũng có thể làm mất tín hiệu phân biệt, nên dự đoán kết quả gần mốc hiện tại thay vì chắc chắn tăng. Nếu thực hiện sau này, ghi `L.predict(...)` trước khi chạy; không chọn lại tham số theo test. Trong lần chỉnh báo cáo này không chạy thí nghiệm.
 
 <details>
 <summary>Bảng đầy đủ mọi thí nghiệm — tham chiếu, dự đoán, kết quả và hiện tượng</summary>
